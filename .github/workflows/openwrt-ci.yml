@@ -1,0 +1,326 @@
+#
+# This is free software, lisence use MIT.
+#
+# Copyright (C) 2019 P3TERX <https://p3terx.com>
+# Copyright (C) 2020 KFERMercer <KFER.Mercer@gmail.com>
+#
+# <https://github.com/KFERMercer/OpenWrt-CI>
+#
+
+name: OpenWrt-CI
+
+on:
+  push:
+    branches: [master]
+  schedule:
+    # 北京时间每周日 05:30，给 04:25 的上游同步预留时间
+    - cron: '30 21 * * 6'
+  workflow_dispatch:
+    inputs:
+      clean_build:
+        description: 跳过下载缓存
+        type: boolean
+        default: false
+      upload_release:
+        description: 发布到 GitHub Release
+        type: boolean
+        default: true
+      upload_packages:
+        description: 保存软件包
+        type: boolean
+        default: true
+      debug:
+        description: 输出详细编译日志
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: openwrt-ci-master
+  cancel-in-progress: false
+
+env:
+  TZ: Asia/Shanghai
+  GO_BRANCH: 27.x
+
+jobs:
+  build:
+    if: github.event_name != 'push' || github.event.repository.owner.id == github.event.sender.id
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    defaults:
+      run:
+        shell: bash
+    outputs:
+      sha: ${{ steps.source.outputs.sha }}
+      date: ${{ steps.source.outputs.date }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event_name == 'push' && github.sha || 'master' }}
+          persist-credentials: false
+
+      - name: Record source
+        id: source
+        run: |
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "date=$(date +%Y.%m.%d)" >> "$GITHUB_OUTPUT"
+          echo "week=$(date +%G-%V)" >> "$GITHUB_OUTPUT"
+
+      - name: Free Disk Space (Ubuntu)
+        uses: jlumbroso/free-disk-space@main
+        with:
+          preinstalled-runtimes: true
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          swap-storage: false
+
+      - name: Setup Swap Space
+        uses: pierotofy/set-swap-space@master
+        with:
+          swap-size-gb: 4
+
+      - name: Install dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          set -euxo pipefail
+          cat /etc/os-release
+          free -h
+          swapon --show
+          df -h
+
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential bzip2 ccache clang cpio curl device-tree-compiler flex gawk gcc-multilib g++-multilib gettext genisoimage git gperf haveged help2man intltool libc6-dev-i386 libelf-dev libfuse-dev libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev libncurses5-dev libncursesw5-dev libpython3-dev libreadline-dev libssl-dev libtool llvm lrzsz msmtp ninja-build p7zip p7zip-full patch pkgconf python3 python3-pyelftools python3-setuptools qemu-utils rsync scons squashfs-tools subversion swig texinfo uglifyjs upx-ucl unzip vim wget xmlto xxd zlib1g-dev
+          sudo apt-get clean
+          sudo timedatectl set-timezone "Asia/Shanghai"
+
+          free -h
+          swapon --show
+          df -h
+          echo "Install dependencies completed: $(date -Is)"
+
+      - name: Check CMake version
+        run: |
+          which cmake
+          cmake --version
+
+      - name: Update feeds
+        run: |
+          ./scripts/feeds update -a
+          rm -rf feeds/luci/applications/luci-app-mosdns
+          rm -rf feeds/packages/net/{alist,adguardhome,mosdns,xray*,v2ray*,sing*,smartdns}
+          rm -rf feeds/packages/utils/v2dat feeds/packages/lang/golang
+          git clone --depth=1 --single-branch -b "$GO_BRANCH" \
+            https://github.com/sbwml/packages_lang_golang.git feeds/packages/lang/golang
+          ./scripts/feeds update -i -a
+          ./scripts/feeds install -a
+
+      - name: Configure x86_64 and verify core packages
+        run: |
+          cat > .config <<'EOF'
+          CONFIG_TARGET_x86=y
+          CONFIG_TARGET_x86_64=y
+          CONFIG_TARGET_x86_64_DEVICE_generic=y
+          CONFIG_TARGET_BOARD="x86"
+          CONFIG_TARGET_SUBTARGET="64"
+          CONFIG_TARGET_PROFILE="DEVICE_generic"
+          CONFIG_TARGET_ARCH_PACKAGES="x86_64"
+          CONFIG_TARGET_IMAGES_GZIP=y
+          # CONFIG_TARGET_KERNEL_PARTSIZE=64
+          # CONFIG_TARGET_ROOTFS_PARTSIZE=512
+          CONFIG_GRUB_IMAGES=y
+          CONFIG_GRUB_EFI_IMAGES=y
+          CONFIG_USES_SQUASHFS=y
+          CONFIG_VMDK_IMAGES=y
+          CONFIG_PACKAGE_luci-app-syncdial=y
+          CONFIG_PACKAGE_luci-app-mwan3=y
+          CONFIG_PACKAGE_luci-app-ssr-plus=n
+          CONFIG_PACKAGE_luci-app-v2ray-server=n
+          CONFIG_PACKAGE_luci-app-smartdns=n
+          CONFIG_PACKAGE_luci-app-passwall=y
+          CONFIG_PACKAGE_luci-app-passwall_INCLUDE_SingBox=y
+          CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Hysteria=y
+          CONFIG_PACKAGE_luci-app-mosdns=y
+          CONFIG_PACKAGE_luci-app-ddns=y
+          CONFIG_PACKAGE_luci-app-nlbwmon=n
+          CONFIG_PACKAGE_luci-app-samba=n
+          CONFIG_PACKAGE_luci-app-samba4=n
+          CONFIG_PACKAGE_luci-app-ddnsto=y
+          CONFIG_PACKAGE_kmod-wireguard=y
+          CONFIG_PACKAGE_wireguard-tools=y
+          CONFIG_PACKAGE_luci-proto-wireguard=y
+          CONFIG_PACKAGE_luci-theme-argon=y
+          CONFIG_PACKAGE_luci-theme-vantage=y
+          # CONFIG_PACKAGE_luci-theme-design is not set
+          # CONFIG_PACKAGE_luci-app-design-config is not set
+          CONFIG_PACKAGE_autosamba=n
+          CONFIG_PACKAGE_luci-app-xlnetacc=n
+          CONFIG_PACKAGE_luci-app-vsftpd=n
+          CONFIG_PACKAGE_luci-app-ipsec-vpnd=n
+          CONFIG_PACKAGE_luci-app-unblockmusic=n
+          CONFIG_PACKAGE_luci-app-shairplay=n
+          CONFIG_PACKAGE_luci-app-airplay2=n
+          CONFIG_PACKAGE_luci-app-cifsd=n
+          CONFIG_PACKAGE_luci-app-adbyby-plus=n
+          CONFIG_PACKAGE_luci-app-accesscontrol=n
+          CONFIG_PACKAGE_luci-app-zerotier=n
+          CONFIG_PACKAGE_luci-app-vlmcsd=n
+          CONFIG_PACKAGE_luci-app-amule=n
+          CONFIG_PACKAGE_luci-app-openvpn=n
+          CONFIG_PACKAGE_luci-app-openvpn-server=n
+          CONFIG_PACKAGE_luci-app-qbittorrent=n
+          CONFIG_PACKAGE_luci-app-music-remote-center=n
+          CONFIG_PACKAGE_luci-app-jd-dailybonus=n
+          CONFIG_PACKAGE_luci-app-uugamebooster=n
+          CONFIG_PACKAGE_luci-app-upnp=n
+          CONFIG_PACKAGE_luci-app-wol=n
+          CONFIG_PACKAGE_luci-app-qbittorrent_dynamic=n
+          EOF
+          make defconfig
+          missing=0
+          for pkg in luci-app-{passwall,mosdns,mwan3,syncdial} luci-theme-{argon,vantage} wireguard-tools; do
+            if ! grep -Fxq "CONFIG_PACKAGE_$pkg=y" .config; then
+              echo "::error::Missing required package $pkg. Check feeds and dependencies."
+              missing=1
+            fi
+          done
+          exit "$missing"
+
+      - name: Set Argon as default theme
+        run: |
+          mkdir -p files/etc/uci-defaults
+          cat > files/etc/uci-defaults/zzzz-default-argon <<'EOF'
+          #!/bin/sh
+          uci set luci.main.mediaurlbase='/luci-static/argon'
+          uci commit luci
+          exit 0
+          EOF
+          chmod +x files/etc/uci-defaults/zzzz-default-argon
+
+
+      - name: Cache downloads
+        if: inputs.clean_build != true
+        uses: actions/cache@v5
+        with:
+          path: dl
+          key: ${{ runner.os }}-lede-dl-v3-${{ steps.source.outputs.week }}-${{ hashFiles('feeds.conf.default', '.config') }}
+          restore-keys: |
+            ${{ runner.os }}-lede-dl-v3-
+
+      - name: Download sources
+        run: make download -j8 || make download -j1 V=s
+
+      - name: Compile firmware
+        env:
+          DEBUG_BUILD: ${{ inputs.debug }}
+        run: |
+          jobs=$(nproc)
+          if (( jobs > 3 )); then jobs=3; fi
+          args=(-j"$jobs")
+          if [[ "$DEBUG_BUILD" == true ]]; then args+=(V=s); fi
+          if ! make "${args[@]}" 2>&1 | tee build.log; then
+            echo "::warning::Retrying with one job"
+            make -j1 V=s 2>&1 | tee -a build.log
+          fi
+
+      - name: Save failure log
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: OpenWrt_log
+          path: build.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Verify and collect firmware
+        run: |
+          target=bin/targets/x86/64
+          mkdir -p artifact/{firmware,buildinfo}
+          shopt -s nullglob
+          images=("$target"/*.img{,.gz} "$target"/*.vmdk{,.gz} "$target"/*.iso{,.gz} "$target"/*.qcow2{,.gz})
+          if (( ${#images[@]} == 0 )); then
+            echo "::error::No firmware images found"
+            exit 1
+          fi
+          for image in "${images[@]}"; do
+            test -s "$image"
+            ln "$image" artifact/firmware/
+          done
+          find "$target" -maxdepth 1 -type f \
+            \( -name '*.buildinfo' -o -name '*.manifest' -o -name '*.json' \) \
+            -exec cp -t artifact/buildinfo/ {} +
+          cp .config artifact/buildinfo/full.config
+          ./scripts/diffconfig.sh > artifact/buildinfo/diff.config
+          git rev-parse HEAD > artifact/buildinfo/source.txt
+          git -C feeds/packages/lang/golang rev-parse HEAD > artifact/buildinfo/golang.txt
+          cd artifact/firmware
+          sha256sum ./* > sha256sums
+          sha256sum -c sha256sums
+          {
+            echo "### OpenWrt x86_64 · $(git rev-parse --short HEAD)"
+            du -h ./* | sed 's/^/- /'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: OpenWrt_firmware
+          path: artifact/firmware/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: OpenWrt_buildinfo
+          path: artifact/buildinfo/
+          if-no-files-found: error
+          retention-days: 7
+
+      - uses: actions/upload-artifact@v7
+        if: github.event_name != 'workflow_dispatch' || inputs.upload_packages
+        with:
+          name: OpenWrt_package
+          path: |
+            bin/packages/**/*.ipk
+            bin/packages/**/*.apk
+            bin/targets/x86/64/packages/**/*.ipk
+            bin/targets/x86/64/packages/**/*.apk
+          compression-level: 0
+          retention-days: 7
+
+      - name: Disk usage
+        if: always()
+        run: df -h .
+
+  release:
+    needs: build
+    if: github.ref == 'refs/heads/master' && (github.event_name != 'workflow_dispatch' || inputs.upload_release)
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: OpenWrt_firmware
+          path: firmware
+
+      - name: Publish verified firmware
+        working-directory: firmware
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SOURCE_SHA: ${{ needs.build.outputs.sha }}
+          BUILD_DATE: ${{ needs.build.outputs.date }}
+        run: |
+          sha256sum -c sha256sums
+          tag="Even-$BUILD_DATE-$GITHUB_RUN_NUMBER-$GITHUB_RUN_ATTEMPT"
+          gh release create "$tag" ./* \
+            --target "$SOURCE_SHA" \
+            --title "OpenWrt Even $BUILD_DATE · $GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" \
+            --notes "x86_64 · 源码提交 $SOURCE_SHA · [编译记录]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)"

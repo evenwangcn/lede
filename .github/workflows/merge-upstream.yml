@@ -1,0 +1,111 @@
+#
+# This is free software, licensed under the MIT License.
+#
+# Copyright (C) 2020 KFERMercer <KFER.Mercer@gmail.com>
+#
+# https://github.com/KFERMercer/OpenWrt-CI
+#
+
+name: Merge-upstream
+
+on:
+  workflow_dispatch:
+
+  push:
+    branches:
+      - master
+
+  schedule:
+    - cron: '25 20 * * *'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: merge-upstream-master
+  cancel-in-progress: false
+
+env:
+  UPSTREAM_REPO: https://github.com/coolsnowwolf/lede.git
+  UPSTREAM_BRANCH: master
+  DOWNSTREAM_BRANCH: master
+  GIT_USER_NAME: even
+  GIT_USER_EMAIL: yswang.cn@gmail.com
+
+jobs:
+  merge:
+    name: Merge upstream changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.DOWNSTREAM_BRANCH }}
+          fetch-depth: 0
+          lfs: false
+
+      - name: Configure Git
+        run: |
+          git config user.name "$GIT_USER_NAME"
+          git config user.email "$GIT_USER_EMAIL"
+
+      - name: Fetch upstream
+        run: |
+          git remote add upstream "$UPSTREAM_REPO"
+          git fetch --no-tags upstream "$UPSTREAM_BRANCH"
+
+      - name: Check upstream updates
+        id: check
+        run: |
+          UPSTREAM="upstream/$UPSTREAM_BRANCH"
+          COUNT=$(git rev-list --count "HEAD..$UPSTREAM")
+
+          echo "Upstream commits: $COUNT"
+
+          if [ "$COUNT" -eq 0 ]; then
+            echo "Already up to date."
+            echo "updated=false" >> "$GITHUB_OUTPUT"
+            echo "### ✅ Already up to date" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "updated=true" >> "$GITHUB_OUTPUT"
+            echo "count=$COUNT" >> "$GITHUB_OUTPUT"
+
+            echo "Found $COUNT new upstream commits."
+            git log --oneline -20 "HEAD..$UPSTREAM"
+          fi
+
+      - name: Merge upstream changes
+        if: steps.check.outputs.updated == 'true'
+        run: |
+          UPSTREAM="upstream/$UPSTREAM_BRANCH"
+
+          if ! git merge --no-ff --no-edit --log=20 \
+            -m "[bot] AutoMerging: merge all upstream's changes" \
+            "$UPSTREAM"; then
+
+            echo "::error::Failed to merge upstream changes."
+
+            echo "### ❌ Merge failed" >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+            git diff --name-only --diff-filter=U \
+              | tee -a "$GITHUB_STEP_SUMMARY"
+
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+            git merge --abort || true
+            exit 1
+          fi
+
+      - name: Push changes
+        if: steps.check.outputs.updated == 'true'
+        run: |
+          git push origin "HEAD:$DOWNSTREAM_BRANCH"
+
+          echo "### ✅ Upstream merged successfully" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Upstream: $UPSTREAM_REPO" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Branch: $DOWNSTREAM_BRANCH" >> "$GITHUB_STEP_SUMMARY"
+          echo "- New commits: ${{ steps.check.outputs.count }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Commit: $(git rev-parse --short HEAD)" >> "$GITHUB_STEP_SUMMARY"
