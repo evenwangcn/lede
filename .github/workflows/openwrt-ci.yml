@@ -44,6 +44,7 @@ concurrency:
 env:
   TZ: Asia/Shanghai
   GO_BRANCH: 27.x
+  ISTORE_PACKAGES: luci-app-store quickstart luci-app-quickstart luci-compat luci-lib-taskd taskd
 
 jobs:
   build:
@@ -112,6 +113,23 @@ jobs:
 
       - name: Update feeds
         run: |
+          # Prefer the pinned iStore feed over duplicate community packages.
+          test -f feeds.conf || cp feeds.conf.default feeds.conf
+          sed -i '1i src-git store https://github.com/linkease/istore.git^a97ace34f2da358a015b094d326bba2697697f2e' feeds.conf
+
+          # Import only QuickStart (dashboard and network guide).
+          import_package() {
+            local repo=$1 revision=$2 path=$3 dir
+            dir=$(mktemp -d "$RUNNER_TEMP/quickstart.XXXXXX")
+            git -C "$dir" init -q
+            git -C "$dir" fetch --depth=1 "https://github.com/linkease/$repo.git" "$revision"
+            git -C "$dir" archive FETCH_HEAD "$path" | tar -x -C "$dir"
+            cp -a "$dir/$path" package/istore/
+          }
+          mkdir -p package/istore
+          import_package nas-packages f27dbe6f937200b95fc628b2d32d933558b5a02d network/services/quickstart
+          import_package nas-packages-luci 89934aa92a0da9231a654cae00f34ae2441d9e61 luci/luci-app-quickstart
+
           ./scripts/feeds update -a
           rm -rf feeds/luci/applications/luci-app-mosdns
           rm -rf feeds/packages/net/{alist,adguardhome,mosdns,xray*,v2ray*,sing*,smartdns}
@@ -138,6 +156,13 @@ jobs:
           CONFIG_GRUB_EFI_IMAGES=y
           CONFIG_USES_SQUASHFS=y
           CONFIG_VMDK_IMAGES=y
+          CONFIG_PACKAGE_luci-app-store=y
+          CONFIG_PACKAGE_quickstart=y
+          CONFIG_PACKAGE_luci-app-quickstart=y
+          CONFIG_PACKAGE_luci-compat=y
+          CONFIG_PACKAGE_luci-lib-taskd=y
+          CONFIG_PACKAGE_taskd=y
+          CONFIG_PACKAGE_luci-i18n-quickstart-zh-cn=y
           CONFIG_PACKAGE_luci-app-syncdial=y
           CONFIG_PACKAGE_luci-app-mwan3=y
           CONFIG_PACKAGE_luci-app-ssr-plus=n
@@ -184,7 +209,7 @@ jobs:
           EOF
           make defconfig
           missing=0
-          for pkg in luci-app-{passwall,mosdns,mwan3,syncdial} luci-theme-{argon,vantage} wireguard-tools; do
+          for pkg in luci-app-{passwall,mosdns,mwan3,syncdial} luci-theme-{argon,vantage} wireguard-tools $ISTORE_PACKAGES; do
             if ! grep -Fxq "CONFIG_PACKAGE_$pkg=y" .config; then
               echo "::error::Missing required package $pkg. Check feeds and dependencies."
               missing=1
@@ -243,6 +268,16 @@ jobs:
           target=bin/targets/x86/64
           mkdir -p artifact/{firmware,buildinfo}
           shopt -s nullglob
+          manifests=("$target"/*.manifest)
+          (( ${#manifests[@]} )) || { echo "::error::Missing firmware manifest"; exit 1; }
+          for manifest in "${manifests[@]}"; do
+            for pkg in $ISTORE_PACKAGES; do
+              grep -q "^$pkg[[:space:]]" "$manifest" || {
+                echo "::error::Missing $pkg in $manifest"
+                exit 1
+              }
+            done
+          done
           images=("$target"/*.img{,.gz} "$target"/*.vmdk{,.gz} "$target"/*.iso{,.gz} "$target"/*.qcow2{,.gz})
           if (( ${#images[@]} == 0 )); then
             echo "::error::No firmware images found"
