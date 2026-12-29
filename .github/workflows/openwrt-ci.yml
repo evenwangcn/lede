@@ -232,6 +232,21 @@ jobs:
           done
           exit "$missing"
 
+      - name: Repair invalid ImmortalWrt APK URLs on first boot
+        run: |
+          mkdir -p files/etc/uci-defaults
+          cat > files/etc/uci-defaults/zzzz-fix-apk-feeds <<'EOF'
+          #!/bin/sh
+          for f in /etc/apk/repositories /etc/apk/repositories.d/*.list; do
+              [ -f "$f" ] || continue
+              pattern='https://(mirrors\.cernet\.edu\.cn/openwrt|downloads\.openwrt\.org)/immortalwrt/releases/25\.12\.2/packages/x86_64/'
+              grep -Eq "$pattern" "$f" || continue
+              sed -i -E "s#$pattern#https://mirrors.pku.edu.cn/immortalwrt/releases/25.12.2/packages/x86_64/#g" "$f" || exit 1
+          done
+          exit 0
+          EOF
+          chmod +x files/etc/uci-defaults/zzzz-fix-apk-feeds
+
       - name: Set Argon as default theme
         run: |
           mkdir -p files/etc/uci-defaults
