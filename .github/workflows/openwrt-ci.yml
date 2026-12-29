@@ -44,7 +44,7 @@ concurrency:
 env:
   TZ: Asia/Shanghai
   GO_BRANCH: 27.x
-  ISTORE_PACKAGES: luci-app-store quickstart luci-app-quickstart luci-compat luci-lib-taskd taskd
+  ISTORE_PACKAGES: luci-app-store quickstart luci-app-quickstart luci-i18n-quickstart-zh-cn luci-compat luci-lib-taskd taskd
 
 jobs:
   build:
@@ -139,6 +139,20 @@ jobs:
           ./scripts/feeds update -i -a
           ./scripts/feeds install -a
 
+      - name: Include iStore Simplified Chinese and stabilize QuickStart menus
+        run: |
+          # The store uses legacy po/zh-cn, while LuCI may enumerate zh_Hans.
+          store=feeds/store/luci/luci-app-store/src
+          grep -Fxq 'msgstr "zh-cn"' "$store/po/zh-cn/iStore.po"
+          sed -i 's/$(foreach lang,$(LUCI_LANGUAGES),/$(foreach lang,$(sort zh-cn $(LUCI_LANGUAGES)),/' "$store/Makefile"
+          grep -Fq '$(sort zh-cn $(LUCI_LANGUAGES))' "$store/Makefile"
+
+          # LuCI can cache its menu before the QuickStart daemon has started.
+          controller=package/istore/luci-app-quickstart/luasrc/controller/quickstart.lua
+          sed -i 's|if luci.sys.call("pgrep quickstart >/dev/null") == 0 then|if nixio.fs.access("/etc/init.d/quickstart") then|' "$controller"
+          grep -Fq 'if nixio.fs.access("/etc/init.d/quickstart") then' "$controller"
+          grep -Fq 'entry({"admin", "network_guide"}' "$controller"
+
       - name: Configure x86_64 and verify core packages
         run: |
           cat > .config <<'EOF'
@@ -156,6 +170,7 @@ jobs:
           CONFIG_GRUB_EFI_IMAGES=y
           CONFIG_USES_SQUASHFS=y
           CONFIG_VMDK_IMAGES=y
+          CONFIG_LUCI_LANG_zh_Hans=y
           CONFIG_PACKAGE_luci-app-store=y
           CONFIG_PACKAGE_quickstart=y
           CONFIG_PACKAGE_luci-app-quickstart=y
@@ -217,21 +232,6 @@ jobs:
           done
           exit "$missing"
 
-      - name: Repair invalid ImmortalWrt APK URLs on first boot
-        run: |
-          mkdir -p files/etc/uci-defaults
-          cat > files/etc/uci-defaults/zzzz-fix-apk-feeds <<'EOF'
-          #!/bin/sh
-          for f in /etc/apk/repositories /etc/apk/repositories.d/*.list; do
-              [ -f "$f" ] || continue
-              pattern='https://(mirrors\.cernet\.edu\.cn/openwrt|downloads\.openwrt\.org)/immortalwrt/releases/25\.12\.2/packages/x86_64/'
-              grep -Eq "$pattern" "$f" || continue
-              sed -i -E "s#$pattern#https://mirrors.pku.edu.cn/immortalwrt/releases/25.12.2/packages/x86_64/#g" "$f" || exit 1
-          done
-          exit 0
-          EOF
-          chmod +x files/etc/uci-defaults/zzzz-fix-apk-feeds
-
       - name: Set Argon as default theme
         run: |
           mkdir -p files/etc/uci-defaults
@@ -283,6 +283,11 @@ jobs:
           target=bin/targets/x86/64
           mkdir -p artifact/{firmware,buildinfo}
           shopt -s nullglob
+          roots=(build_dir/target-*/root-x86)
+          (( ${#roots[@]} == 1 )) || { echo "::error::Expected one x86 rootfs"; exit 1; }
+          test -s "${roots[0]}/usr/lib/lua/luci/i18n/iStore.zh-cn.lmo"
+          test -s "${roots[0]}/www/luci-static/istore/i18n/zh-cn.json"
+          test -x "${roots[0]}/etc/init.d/quickstart"
           manifests=("$target"/*.manifest)
           (( ${#manifests[@]} )) || { echo "::error::Missing firmware manifest"; exit 1; }
           for manifest in "${manifests[@]}"; do
