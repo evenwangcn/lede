@@ -50,9 +50,48 @@ jobs:
           fetch_source lonelysix-editor/luci-app-modemwebui 49fe24de940ccadf0d3d86daccedf9ad62b23e0b package/modemwebui-feed luci-app-modemwebui/Makefile
           test -s package/modemwebui-feed/luci-app-modemwebui/usr/bin/webuiserver
           echo 'src-git qmodem https://github.com/FUjr/QModem.git^c3d231c8eb3b892785b215e7e988718eba4bdfe2' >> feeds.conf.default
+          # Reuse the x86 workflow's iStore and QuickStart revisions.
+          sed -i '1i src-git store https://github.com/linkease/istore.git^a97ace34f2da358a015b094d326bba2697697f2e' feeds.conf.default
+          echo 'src-git ddnsto https://github.com/linkease/ddnsto-openwrt-package.git^9ec6cb75881ca62636976fcdb099773c33259c6e' >> feeds.conf.default
+          import_package() {
+            local repo=$1 revision=$2 path=$3 dir
+            dir=$(mktemp -d "$RUNNER_TEMP/quickstart.XXXXXX")
+            git -C "$dir" init -q
+            git -C "$dir" fetch --depth=1 "https://github.com/$repo.git" "$revision"
+            git -C "$dir" archive FETCH_HEAD "$path" | tar -x -C "$dir"
+            cp -a "$dir/$path" package/extras/
+          }
+          mkdir -p package/extras
+          import_package linkease/nas-packages f27dbe6f937200b95fc628b2d32d933558b5a02d network/services/quickstart
+          import_package linkease/nas-packages-luci 89934aa92a0da9231a654cae00f34ae2441d9e61 luci/luci-app-quickstart
+          import_package kenzok8/openwrt-packages 14e8f4badaff55b07a06965ab73f06943ea6541f luci-theme-vantage
+
           ./scripts/feeds update -a
+          ./scripts/feeds install -a -p store
+          ./scripts/feeds install -a -p ddnsto
           ./scripts/feeds install -a -p qmodem
           ./scripts/feeds install -a
+
+          # The store uses legacy po/zh-cn, while LuCI may enumerate zh_Hans.
+          store=feeds/store/luci/luci-app-store/src
+          grep -Fxq 'msgstr "zh-cn"' "$store/po/zh-cn/iStore.po"
+          sed -i 's/$(foreach lang,$(LUCI_LANGUAGES),/$(foreach lang,$(sort zh-cn $(LUCI_LANGUAGES)),/' "$store/Makefile"
+          grep -Fq '$(sort zh-cn $(LUCI_LANGUAGES))' "$store/Makefile"
+
+          # LuCI can cache its menu before the QuickStart daemon has started.
+          controller=package/extras/luci-app-quickstart/luasrc/controller/quickstart.lua
+          sed -i 's|if luci.sys.call("pgrep quickstart >/dev/null") == 0 then|if nixio.fs.access("/etc/init.d/quickstart") then|' "$controller"
+          grep -Fq 'if nixio.fs.access("/etc/init.d/quickstart") then' "$controller"
+          grep -Fq 'entry({"admin", "network_guide"}' "$controller"
+
+          mkdir -p files/etc/uci-defaults
+          cat > files/etc/uci-defaults/zzzz-default-argon <<'EOF'
+          #!/bin/sh
+          uci set luci.main.mediaurlbase='/luci-static/argon'
+          uci commit luci
+          exit 0
+          EOF
+          chmod +x files/etc/uci-defaults/zzzz-default-argon
 
           # Keep sbwml's LuCI, geo2txt and patched MosDNS core together.
           fetch_source sbwml/luci-app-mosdns a8a6caffe04167dbb17407a63463eb4ce7243873 package/mosdns-suite luci-app-mosdns/Makefile
@@ -86,6 +125,11 @@ jobs:
                     luci-app-modemwebui luci-app-h5000m-fancontrol luci-app-h5000m-netmode
                     luci-app-passwall sing-box hysteria xray-core
                     luci-app-mosdns mosdns geo2txt
+                    luci-theme-argon luci-theme-vantage
+                    luci-app-store quickstart luci-app-quickstart luci-i18n-quickstart-zh-cn
+                    luci-lib-taskd taskd luci-app-syncdial luci-app-mwan3
+                    luci-app-ddns luci-app-ddnsto ddnsto
+                    kmod-wireguard wireguard-tools luci-proto-wireguard
                     luci-app-turboacc firewall4 kmod-nft-offload
                     kmod-mt7996e kmod-mt7992-23-firmware mt7987-2p5g-phy-firmware
                     kmod-hwmon-pwmfan kmod-usb-net-cdc-mbim)
