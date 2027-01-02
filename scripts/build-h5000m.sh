@@ -24,15 +24,29 @@ echo 'src-git qmodem https://github.com/FUjr/QModem.git^c3d231c8eb3b892785b215e7
 ./scripts/feeds install -a -p qmodem
 ./scripts/feeds install -a
 
+# Keep sbwml's LuCI, geo2txt and patched MosDNS core together.
+fetch_source sbwml/luci-app-mosdns a8a6caffe04167dbb17407a63463eb4ce7243873 package/mosdns-suite luci-app-mosdns/Makefile
+for pkg in mosdns geo2txt luci-app-mosdns; do
+  test -s "package/mosdns-suite/$pkg/Makefile"
+  for link in package/feeds/*/"$pkg"; do
+    if [[ -L "$link" ]]; then unlink "$link"; fi
+  done
+done
+
 profile=TARGET_mediatek_filogic_DEVICE_hiveton_h5000m
 packages=(luci luci-compat luci-lua-runtime qmodem luci-app-qmodem-next
           luci-app-modemwebui luci-app-h5000m-fancontrol luci-app-h5000m-netmode
+          luci-app-passwall sing-box hysteria xray-core
+          luci-app-mosdns mosdns geo2txt
           kmod-hwmon-pwmfan kmod-usb-net-cdc-mbim)
 {
   echo CONFIG_TARGET_mediatek=y
   echo CONFIG_TARGET_mediatek_filogic=y
   echo "CONFIG_${profile}=y"
   echo CONFIG_TARGET_ROOTFS_SQUASHFS=y
+  echo CONFIG_PACKAGE_luci-app-passwall_INCLUDE_SingBox=y
+  echo CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Hysteria=y
+  echo CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Xray=y
   echo CONFIG_LUCI_LANG_zh_Hans=y
   printf 'CONFIG_PACKAGE_%s=y\n' "${packages[@]}"
 } > .config
