@@ -63,11 +63,31 @@ jobs:
             done
           done
 
+          # Use native Filogic PPE/WED with firewall4, without vendor SDK patches.
+          for driver in NET_MEDIATEK_SOC NET_MEDIATEK_SOC_WED; do
+            grep -Fx "CONFIG_${driver}=y" target/linux/mediatek/filogic/config-6.12
+          done
+          turbo="$base/turboacc-src"
+          fetch_source mufeng05/turboacc 9aa5bba11a338e7f3819eb62d6eff12c5c7648bf "$turbo" custom/luci-app-turboacc/Makefile
+          app=package/luci-app-turboacc
+          cp -R "$turbo/custom/luci-app-turboacc" "$app"
+          for dir in etc/config usr/share/luci/menu.d; do
+            mkdir -p "$app/root/$dir"
+            cp -R "$turbo/lede/luci-app-turboacc/root/$dir/." "$app/root/$dir/"
+          done
+          chmod 755 "$app/root/etc/init.d/turboacc" "$app/root/usr/libexec/luci-turboacc-status"
+          # The IPv4-only selector requires a different firewall4 backend.
+          view="$app/htdocs/luci-static/resources/view/turboacc.js"
+          sed -i '/if (fw4 && features.hasHWFLOWOFFLOADING) {/,/^[[:space:]]*}$/d' "$view"
+          grep -F 'Hardware flow offloading' "$view"
+
           profile=TARGET_mediatek_filogic_DEVICE_hiveton_h5000m
           packages=(luci luci-compat luci-lua-runtime qmodem luci-app-qmodem-next
                     luci-app-modemwebui luci-app-h5000m-fancontrol luci-app-h5000m-netmode
                     luci-app-passwall sing-box hysteria xray-core
                     luci-app-mosdns mosdns geo2txt
+                    luci-app-turboacc firewall4 kmod-nft-offload
+                    kmod-mt7996e kmod-mt7992-23-firmware mt7987-2p5g-phy-firmware
                     kmod-hwmon-pwmfan kmod-usb-net-cdc-mbim)
           {
             echo CONFIG_TARGET_mediatek=y
@@ -77,6 +97,8 @@ jobs:
             echo CONFIG_PACKAGE_luci-app-passwall_INCLUDE_SingBox=y
             echo CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Hysteria=y
             echo CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Xray=y
+            echo CONFIG_PACKAGE_TURBOACC_INCLUDE_FLOW_OFFLOADING=y
+            echo '# CONFIG_PACKAGE_TURBOACC_INCLUDE_FULLCONE is not set'
             echo CONFIG_LUCI_LANG_zh_Hans=y
             printf 'CONFIG_PACKAGE_%s=y\n' "${packages[@]}"
           } > .config
