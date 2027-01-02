@@ -52,7 +52,6 @@ jobs:
           echo 'src-git qmodem https://github.com/FUjr/QModem.git^c3d231c8eb3b892785b215e7e988718eba4bdfe2' >> feeds.conf.default
           # Reuse the x86 workflow's iStore and QuickStart revisions.
           sed -i '1i src-git store https://github.com/linkease/istore.git^a97ace34f2da358a015b094d326bba2697697f2e' feeds.conf.default
-          echo 'src-git ddnsto https://github.com/linkease/ddnsto-openwrt-package.git^9ec6cb75881ca62636976fcdb099773c33259c6e' >> feeds.conf.default
           import_package() {
             local repo=$1 revision=$2 path=$3 dir
             dir=$(mktemp -d "$RUNNER_TEMP/quickstart.XXXXXX")
@@ -68,7 +67,6 @@ jobs:
 
           ./scripts/feeds update -a
           ./scripts/feeds install -a -p store
-          ./scripts/feeds install -a -p ddnsto
           ./scripts/feeds install -a -p qmodem
           ./scripts/feeds install -a
 
@@ -127,8 +125,7 @@ jobs:
                     luci-app-mosdns mosdns geo2txt
                     luci-theme-argon luci-theme-vantage
                     luci-app-store quickstart luci-app-quickstart luci-i18n-quickstart-zh-cn
-                    luci-lib-taskd taskd luci-app-syncdial luci-app-mwan3
-                    luci-app-ddns luci-app-ddnsto ddnsto
+                    luci-lib-taskd taskd
                     kmod-wireguard wireguard-tools luci-proto-wireguard
                     luci-app-turboacc firewall4 kmod-nft-offload
                     kmod-mt7996e kmod-mt7992-23-firmware mt7987-2p5g-phy-firmware
